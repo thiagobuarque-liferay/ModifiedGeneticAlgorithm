@@ -4,20 +4,19 @@ import numpy as np
 from tensorflow.keras import layers
 from tensorflow import keras
 
+
 class MGA:
     def __init__(self,
-                 population_size,
                  model,
+                 population_size,
                  fitness_func,
                  num_generations,
-                 X,
-                 Y,
-                 pa=0.7,
-                 w=0.9
+                 pa=0.1,
+                 w=0.8,
+                 hyperparameter_tuning=False
                  ):
         self.model = model
-        self.X = X
-        self.Y = Y
+        self.chromosome_base = self.model.get_weights()
 
         self.population_size = population_size
         self.num_generations = num_generations
@@ -25,98 +24,57 @@ class MGA:
         self.Pa = pa
         self.w = w
 
-        self.min = min
-        self.max = max
-
         self.fitness_func = fitness_func
 
         self.previous_population = []
         self.previous_population_fitness = []
 
         self.current_population = []
-        self.current_population_fitness = []
+
+        self.largest_fitness = 0
+        self.hyperparameter_tuning = hyperparameter_tuning
 
     def generate_initial_population(self):
-        for n in range(self.population_size):
-            model = keras.models.clone_model(self.model)
-            self.current_population.append(model.get_weights())
+        if self.hyperparameter_tuning:
+            for n in range(self.population_size):
+                self.current_population.append([int(random.uniform(14, 250))])
+        else:
+            size_chromosome = 0
+            for parameters in self.model.get_weights():
+                size_chromosome += len((parameters.flatten()))
 
-        # chromosome[i] -> Layers
-        # chromosome[i][0] -> Weights
-        # chromosome[i][1] -> Biases
+            for n in range(self.population_size):
+                new_chromosome = []
+                for i in range(size_chromosome):
+                    new_chromosome.append(random.uniform(-1, 1))
 
-    def select_parents(self):
-        print('Select parents')
-        # Select parents based on roulette wheel spinning method
-        fitness_cumulative_sum = np.sum(np.array(self.previous_population_fitness))
-        probabilities = np.array(self.previous_population_fitness) / fitness_cumulative_sum
-
-        # Cumulative probability
-        # print(f'Cumulative fitness sum: {fitness_cumulative_sum}')
-        cumulative_prob = []
-        for i in range(len(probabilities)):
-            if i == 0:
-                cumulative_prob.append(probabilities[i])
-            else:
-                cumulative_prob.append(probabilities[i] + cumulative_prob[i - 1])
-
-        # Number of parents
-        n = 2
-        selected_cromossomes = []
-        # User this array to store what indexes (cromossomes position) were selected because each chromossom
-        # is a multi item array and can't be compared
-        selected_indexs = []
-        parents_fitness = []
-        while len(selected_cromossomes) < n:
-            r = random.uniform(0, 1)
-            if r < cumulative_prob[0] and 0 not in selected_indexs:
-                selected_cromossomes.append(self.previous_population[0])
-                parents_fitness.append(self.previous_population_fitness[0])
-                selected_indexs.append(0)
-            else:
-                # calculate the difference array
-                difference_array = np.absolute(np.array(cumulative_prob) - np.array(r))
-
-                # find the index of minimum element from the array
-                index = difference_array.argmin()
-
-                # Adjust index because random number can be larger than the its nearest. If that's true
-                # the real index is the next because qi-1 < r <= qi
-                if r > cumulative_prob[index]:
-                    index += 1
-
-                if index not in selected_indexs:
-                    selected_cromossomes.append(self.previous_population[index])
-                    parents_fitness.append(self.previous_population_fitness[index])
-                    selected_indexs.append(index)
-
-        return selected_cromossomes, parents_fitness
+                self.current_population.append(new_chromosome)
 
     def evaluate_current_population(self):
-        # Incomplete
-        # 1- Save last population
-        # 2- Save last population fitness
-        # 3- Save current population fitness
         curr_population_fitness = []
+        largest_fitness = -100000
+        fitness = 0
         for chromosome in self.current_population:
-            curr_population_fitness.append(self.fitness_func(self.model, chromosome, self.X, self.Y))
+            fitness = self.fitness_func(self.convert_to_chromosome_structure(chromosome))
+            curr_population_fitness.append(fitness)
+            if fitness > largest_fitness:
+                largest_fitness = fitness
 
         self.previous_population_fitness = curr_population_fitness
         self.previous_population = self.current_population
 
-        self.current_population_fitness = curr_population_fitness
+        self.largest_fitness = largest_fitness
+        print(f'\n{self.t} Fitness: {largest_fitness}\n')
 
-        print(f'{self.t} Fitness: {curr_population_fitness}')
-
-    def min_max(self, population, mininum=True):
-        population = np.array(population)
+    def min_max(self, parents, mininum=True):
+        parents = np.array(parents)
 
         p = []
-        for i in range(population[0].size):
+        for i in range(parents[0].size):
             if mininum:
-                p.append(np.amin(population[:, i]))
+                p.append(np.amin(parents[:, i]))
             else:
-                p.append(np.amax(population[:, i]))
+                p.append(np.amax(parents[:, i]))
 
         return np.array(p)
 
@@ -129,6 +87,8 @@ class MGA:
         return final_weights
 
     def convert_to_chromosome_structure(self, list):
+        if self.hyperparameter_tuning:
+            return list
         i = 0
 
         # Each layer bias list is after a layer weight list. Layer weight list start at 0
@@ -137,7 +97,7 @@ class MGA:
         as_chromosome = []
         aux = []
         internal_aux = []
-        for layer_params in self.current_population[0]:
+        for layer_params in self.chromosome_base:
             for content in layer_params:
                 if j % 2 != 0:
                     # Biases
@@ -157,87 +117,114 @@ class MGA:
 
         return as_chromosome
 
+    # Tudo certo! Selo: Thiago aprovações
+    def select_parents(self):
+
+        # ------------------------------------------------------------
+        # Select parents based on roulette wheel spinning method
+        # ------------------------------------------------------------
+
+        fitness_cumulative_sum = np.sum(np.array(self.previous_population_fitness))
+        probabilities = np.array(self.previous_population_fitness) / fitness_cumulative_sum
+
+        # Cumulative probability
+        cumulative_prob = []
+        for i in range(len(probabilities)):
+            if i == 0:
+                cumulative_prob.append(probabilities[i])
+            else:
+                cumulative_prob.append(probabilities[i] + np.array(cumulative_prob[i - 1]))
+
+        # Number of parents
+        n = 2
+        selected_parents = []
+        # User this array to store what indexes (cromosomes position) were selected
+        # because each chromossome is a multi item list and can't be compared
+        selected_indexes = []
+        parents_fitness = []
+        while len(selected_parents) < n:
+            r = random.uniform(0, 1)
+            if r < cumulative_prob[0] and 0 not in selected_indexes:
+                selected_parents.append(self.previous_population[0])
+                parents_fitness.append(self.previous_population_fitness[0])
+                selected_indexes.append(0)
+            else:
+                # calculate the difference array
+                difference_array = np.absolute(np.array(cumulative_prob) - np.array(r))
+
+                # find the index of minimum element from the array
+                index = difference_array.argmin()
+
+                # Adjust index because random number can be larger than the its nearest. If that's true
+                # the real index is the next because qi-1 < r <= qi
+                if r > cumulative_prob[index]:
+                    index += 1
+
+                if index not in selected_indexes:
+                    selected_parents.append(self.previous_population[index])
+                    parents_fitness.append(self.previous_population_fitness[index])
+                    selected_indexes.append(index)
+
+        return selected_parents, parents_fitness
+
+    # Tudo certo! Selo: Thiago aprovações
     def crossover(self, parents, w):
-        # print('Crossover')
         p1 = parents[0]
         p2 = parents[1]
 
-        p1_weights = self.get_weights_as_list(p1)
-        p2_weights = self.get_weights_as_list(p2)
+        pmax = np.amax([p1, p2])
+        pmin = np.amin([p1, p2])
 
-        pmax = np.amax(p1_weights)
-        pmin = np.amin(p2_weights)
+        parents_sum = np.array(p1) + np.array(p2)
 
         os_fitness = []
+        os1 = parents_sum / 2
+        os_fitness.append(self.fitness_func(self.convert_to_chromosome_structure(os1)))
 
-        os1 = (np.array(p1_weights) + np.array(p2_weights)) / 2
+        max = self.min_max([p1, p2], mininum=False)
+        min = self.min_max([p1, p2], mininum=True)
 
-        os1 = self.convert_to_chromosome_structure(os1)
-        os_fitness.append(self.fitness_func(self.model, os1, self.X, self.Y))
+        os2 = (pmax * (1 - w)) + (np.array(max) * w)
+        os_fitness.append(self.fitness_func(self.convert_to_chromosome_structure(os2)))
 
-        os2 = (pmax * (1 - w)) + (
-                self.min_max([p1_weights, p2_weights], mininum=False) * w)
+        os3 = (pmin * (1 - w)) + (np.array(min) * w)
+        os_fitness.append(self.fitness_func(self.convert_to_chromosome_structure(os3)))
 
-        os2 = self.convert_to_chromosome_structure(os2)
-        os_fitness.append(self.fitness_func(self.model, os2, self.X, self.Y))
+        os4 = (((pmax + pmin) * (1 - w)) + (parents_sum * w)) / 2
+        os_fitness.append(self.fitness_func(self.convert_to_chromosome_structure(os4)))
 
-        os3 = (pmin * (1 - w)) + (
-                self.min_max([p1_weights, p2_weights], mininum=True) * w)
-
-        os3 = self.convert_to_chromosome_structure(os3)
-        os_fitness.append(self.fitness_func(self.model, os3, self.X, self.Y))
-
-        os4 = (((pmax + pmin) * (1 - w)) + ((np.array(p1_weights) + np.array(p2_weights)) * w)) / 2
-
-        os4 = self.convert_to_chromosome_structure(os4)
-        os_fitness.append(self.fitness_func(self.model, os4, self.X, self.Y))
-
-        # print(f'Os_fitness: {os_fitness}')
         best_offspring = [os1, os2, os3, os4][np.argmax(np.array(os_fitness))]
         return best_offspring
 
+    # Tudo certo (exceto aquilo de quantos bi's vao ser selecionados na mutação 2) Selo: Thiago aprovações
     def mutation(self, offspring):
-        # print('Mutation')
-        list_offspring = self.get_weights_as_list(offspring)
-        def generate_delta_nos_i(i, pmin, pmax):
-            # Passa pro outro lado pra ficar - e tals (olha o artigo quando for explicar)
-            delta_nos_i = random.uniform(pmin - list_offspring[i], pmax - list_offspring[i])
-            while list_offspring[i] + delta_nos_i < pmin or list_offspring[i] + delta_nos_i > pmax:
-                delta_nos_i = random.uniform(pmin, pmax)
-            return delta_nos_i
+        def generate_delta_nos_i(i, paramin, paramax):
+            return random.uniform(paramin - offspring[i], paramax - offspring[i])
 
-        pmax = np.amax(np.array(list_offspring))
-        pmin = np.amin(np.array(list_offspring))
+        paramax = np.amax(offspring)
+        paramin = np.amin(offspring)
 
         zero_vector = []
-        one_vector = []
-        for i in range(len(list_offspring)):
-            zero_vector.append(.0)
-            one_vector.append(.1)
+        for i in range(len(offspring)):
+            zero_vector.append(0.0)
 
-        i = round(random.uniform(0, len(list_offspring) - 1))
+        i = round(random.uniform(0, len(offspring) - 1))
 
         nos1_zero_vector = np.array(zero_vector)
-        nos1_zero_vector[i] = 1 * generate_delta_nos_i(i, pmin, pmax)
-        nos1 = np.array(list_offspring) + nos1_zero_vector
-
-        nos1 = self.convert_to_chromosome_structure(nos1)
-
-        i = round(random.uniform(0, len(list_offspring) - 1))
+        nos1_zero_vector[i] = 1 * generate_delta_nos_i(i, paramin, paramax)
+        nos1 = np.array(offspring) + np.array(nos1_zero_vector)
 
         # Incompleto! É selecionado mais de 1 bi para ser 1 -- Qual a quantidade?
         nos2_zero_vector = np.array(zero_vector)
-        nos2_zero_vector[i] = 1 * generate_delta_nos_i(i, pmin, pmax)
-        nos2 = np.array(list_offspring) + nos2_zero_vector
+        for i in range(len(offspring)):
+            nos2_zero_vector[i] = float(round(random.uniform(0, 1))) * generate_delta_nos_i(i, paramin, paramax)
 
-        nos2 = self.convert_to_chromosome_structure(nos2)
+        nos2 = np.array(offspring) + np.array(nos2_zero_vector)
 
         pos3_vector = []
-        for i in range(len(list_offspring)):
-            pos3_vector.append(generate_delta_nos_i(i, pmin, pmax))
-        nos3 = np.array(list_offspring) + np.array(one_vector) * np.array(pos3_vector)
-
-        nos3 = self.convert_to_chromosome_structure(nos3)
+        for i in range(len(offspring)):
+            pos3_vector.append(generate_delta_nos_i(i, paramin, paramax))
+        nos3 = np.array(offspring) + np.array(pos3_vector)
 
         return nos1, nos2, nos3
 
@@ -247,47 +234,71 @@ class MGA:
 
         return i_smallest_fitness, chromosome, self.previous_population_fitness[i_smallest_fitness]
 
-    def replace_smallest(self, chromosome, chromosome_fitness, index):
-        # The index of smallest from previous population is the same as the index in the
-        # current population (it's not generated yet)
-        self.current_population[index] = chromosome
-        self.current_population_fitness[index] = chromosome_fitness
-
     def gest_best_model(self):
-        i_largest_fitness = np.argmax(self.current_population_fitness)
-        chromosome = self.current_population[i_largest_fitness]
+        i_largest_fitness = np.argmax(self.previous_population_fitness)
+        chromosome = self.previous_population[i_largest_fitness]
 
-        return chromosome
+        return self.convert_to_chromosome_structure(chromosome)
+
+    def r_evaluate_current_population(self, replacer=None, replacer_fitness=None, i_smallest_previous=None):
+        # Evaluate new population without calculating all fitness again
+        # Leung algorithm just replace one chromosome by generation, so it's only necessary to
+        # replace the smallest with the 'replacer' and 'replacer's fitness'
+        if replacer is None:
+            return
+        self.current_population[i_smallest_previous] = replacer
+        self.previous_population = self.current_population
+        self.previous_population_fitness[i_smallest_previous] = replacer_fitness
+
+        if replacer_fitness > self.largest_fitness:
+            self.largest_fitness = replacer_fitness
 
     def run(self):
         self.generate_initial_population()
+        # return
         self.evaluate_current_population()
-        while self.t < self.num_generations:
+        # print('-------')
+        while self.t < self.num_generations - 1:
             self.t += 1
             parents, parents_fitness = self.select_parents()
             # print(f'Parents: {parents_fitness}')
+            # print('-------fim parents-------')
 
             best_offspring_son = self.crossover(parents, self.w)
+            # print('-------fim crossover-------')
 
             nos1, nos2, nos3 = self.mutation(best_offspring_son)
+            # print('-------fim mutation-------')
 
-            fitness_nos1 = self.fitness_func(self.model, nos1, self.X, self.Y)
-            fitness_nos2 = self.fitness_func(self.model, nos2, self.X, self.Y)
-            fitness_nos3 = self.fitness_func(self.model, nos3, self.X, self.Y)
+            fitness_nos1 = self.fitness_func(self.convert_to_chromosome_structure(nos1))
+            fitness_nos2 = self.fitness_func(self.convert_to_chromosome_structure(nos2))
+            fitness_nos3 = self.fitness_func(self.convert_to_chromosome_structure(nos3))
 
             i_smallest_previous, smallest_previous, fitness_smallest_previous = self.get_smallest_previous_population()
 
-            r = random.uniform(0, 1)
-            if r < self.Pa:
+            replacer = None
+            replacer_fitness = None
+
+            if random.uniform(0, 1) < self.Pa:
                 mutations_fitness = [fitness_nos1, fitness_nos2, fitness_nos3]
                 i_best_mutation = np.argmax(np.array(mutations_fitness))
-                self.replace_smallest([nos1, nos2, nos3][i_best_mutation], mutations_fitness[i_best_mutation], i_smallest_previous)
+                replacer = [nos1, nos2, nos3][i_best_mutation]
+                replacer_fitness = mutations_fitness[i_best_mutation]
             else:
                 if fitness_nos1 > fitness_smallest_previous:
-                    self.replace_smallest(nos1, fitness_nos1, i_smallest_previous)
+                    replacer = nos1
+                    replacer_fitness = fitness_nos1
                 elif fitness_nos2 > fitness_smallest_previous:
-                    self.replace_smallest(nos2, fitness_nos2, i_smallest_previous)
+                    replacer = nos2
+                    replacer_fitness = fitness_nos2
                 elif fitness_nos3 > fitness_smallest_previous:
-                    self.replace_smallest(nos3, fitness_nos3, i_smallest_previous)
+                    replacer = nos3
+                    replacer_fitness = fitness_nos3
 
-            self.evaluate_current_population()
+            # Evaluate population
+            if (replacer is not None) and (replacer_fitness is not None):
+                self.r_evaluate_current_population(replacer, replacer_fitness, i_smallest_previous)
+            else:
+                self.r_evaluate_current_population()
+
+            print(f'{self.t + 1} | Fitness: {self.largest_fitness}')
